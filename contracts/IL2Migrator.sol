@@ -1,4 +1,5 @@
-pragma solidity ^0.8.9;
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.9;
 
 interface IL2Migrator {
     struct MigrateDelegatorParams {
@@ -26,4 +27,6 @@ interface IL2Migrator {
         bytes32[] calldata,
         address
     ) external;
+
+    function delegatorPools(address _l1Addr) external view returns (address);
 }

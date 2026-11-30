@@ -4,7 +4,7 @@ import "ds-test/test.sol";
 import "./base/GovernorBaseTest.sol";
 import "contracts/bonding/BondingManager.sol";
 import "contracts/snapshots/MerkleSnapshot.sol";
-import "./interfaces/IL2Migrator.sol";
+import "contracts/IL2Migrator.sol";
 import "./interfaces/ICheatCodes.sol";
 
 // forge test -vvv --fork-url <ARB_MAINNET_RPC_URL> --fork-block-number 6737758 --match-contract BondingManagerTransferBondFix

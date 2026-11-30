@@ -2267,6 +2267,143 @@ describe("BondingManager", () => {
         })
     })
 
+    describe("third-party bonding authorization", () => {
+        let delegator
+        let bonder
+
+        before(async () => {
+            delegator = signers[1]
+            bonder = signers[2]
+        })
+
+        it("should not authorize a bonder by default", async () => {
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    bonder.address
+                )
+            ).to.equal(false)
+        })
+
+        it("should authorize and deauthorize a bonder", async () => {
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(bonder.address, true)
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    bonder.address
+                )
+            ).to.equal(true)
+
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(bonder.address, false)
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    bonder.address
+                )
+            ).to.equal(false)
+        })
+
+        it("should fail to authorize if system is paused", async () => {
+            await fixture.controller.pause()
+
+            await expect(
+                bondingManager
+                    .connect(delegator)
+                    .setThirdPartyBonderAuthorization(bonder.address, true)
+            ).to.be.revertedWith("system is paused")
+        })
+
+        it("should fail to deauthorize if system is paused", async () => {
+            await fixture.controller.pause()
+
+            await expect(
+                bondingManager
+                    .connect(delegator)
+                    .setThirdPartyBonderAuthorization(bonder.address, false)
+            ).to.be.revertedWith("system is paused")
+        })
+
+        it("should emit ThirdPartyBonderAuthorization when authorizing and revoking", async () => {
+            await expect(
+                bondingManager
+                    .connect(delegator)
+                    .setThirdPartyBonderAuthorization(bonder.address, true)
+            )
+                .to.emit(bondingManager, "ThirdPartyBonderAuthorization")
+                .withArgs(delegator.address, bonder.address, true)
+
+            await expect(
+                bondingManager
+                    .connect(delegator)
+                    .setThirdPartyBonderAuthorization(bonder.address, false)
+            )
+                .to.emit(bondingManager, "ThirdPartyBonderAuthorization")
+                .withArgs(delegator.address, bonder.address, false)
+        })
+
+        it("should not authorize the reverse direction", async () => {
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(bonder.address, true)
+
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    bonder.address,
+                    delegator.address
+                )
+            ).to.equal(false)
+        })
+
+        it("should keep authorizations independent across bonders", async () => {
+            const otherBonder = signers[3]
+
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(bonder.address, true)
+
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    otherBonder.address
+                )
+            ).to.equal(false)
+
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(otherBonder.address, true)
+            await bondingManager
+                .connect(delegator)
+                .setThirdPartyBonderAuthorization(bonder.address, false)
+
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    otherBonder.address
+                )
+            ).to.equal(true)
+        })
+
+        it("should not authorize a DelegatorPool in the explicit authorization mapping", async () => {
+            // A DelegatorPool is exempt from the authorization check, but that exemption is not
+            // recorded as an explicit authorization
+            await fixture.l2Migrator.setDelegatorPool(
+                delegator.address,
+                bonder.address
+            )
+
+            expect(
+                await bondingManager.isThirdPartyBonderAuthorized(
+                    delegator.address,
+                    bonder.address
+                )
+            ).to.equal(false)
+        })
+    })
+
     describe("bondForWithHint", () => {
         let transcoder0
         let transcoder1
@@ -2274,7 +2411,6 @@ describe("BondingManager", () => {
         let delegator2
         let delegator3
         let thirdParty
-        let l2migrator
         const currentRound = 100
 
         beforeEach(async () => {
@@ -2283,14 +2419,7 @@ describe("BondingManager", () => {
             delegator1 = signers[2]
             delegator2 = signers[3]
             delegator3 = signers[4]
-            l2migrator = signers[5]
             thirdParty = signers[6]
-
-            await fixture.controller.setContractInfo(
-                contractId("L2Migrator"),
-                l2migrator.address,
-                ethers.utils.randomBytes(20)
-            )
 
             await fixture.roundsManager.setMockBool(
                 functionSig("currentRoundInitialized()"),
@@ -2341,17 +2470,30 @@ describe("BondingManager", () => {
                         "wrong delegateAddress"
                     )
 
-                    await bondingManager
-                        .connect(l2migrator)
-                        .bondForWithHint(
-                            1000,
-                            delegator3.address,
-                            transcoder0.address,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero
+                    await fixture.l2Migrator.execute(
+                        bondingManager.address,
+                        functionEncodedABI(
+                            "bondForWithHint(uint256,address,address,address,address,address,address)",
+                            [
+                                "uint256",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address"
+                            ],
+                            [
+                                1000,
+                                delegator3.address,
+                                transcoder0.address,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero
+                            ]
                         )
+                    )
 
                     const delegateAddress = (
                         await bondingManager.getDelegator(delegator3.address)
@@ -2371,17 +2513,30 @@ describe("BondingManager", () => {
                         "wrong delegateAddress"
                     )
 
-                    await bondingManager
-                        .connect(l2migrator)
-                        .bondForWithHint(
-                            1000,
-                            delegator1.address,
-                            transcoder1.address,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero
+                    await fixture.l2Migrator.execute(
+                        bondingManager.address,
+                        functionEncodedABI(
+                            "bondForWithHint(uint256,address,address,address,address,address,address)",
+                            [
+                                "uint256",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address"
+                            ],
+                            [
+                                1000,
+                                delegator1.address,
+                                transcoder1.address,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero
+                            ]
                         )
+                    )
 
                     const delegateAddress = (
                         await bondingManager.getDelegator(delegator1.address)
@@ -2401,17 +2556,30 @@ describe("BondingManager", () => {
                         await bondingManager.getDelegator(delegator1.address)
                     ).bondedAmount
 
-                    await bondingManager
-                        .connect(l2migrator)
-                        .bondForWithHint(
-                            1000,
-                            delegator1.address,
-                            delegate,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero,
-                            ethers.constants.AddressZero
+                    await fixture.l2Migrator.execute(
+                        bondingManager.address,
+                        functionEncodedABI(
+                            "bondForWithHint(uint256,address,address,address,address,address,address)",
+                            [
+                                "uint256",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address",
+                                "address"
+                            ],
+                            [
+                                1000,
+                                delegator1.address,
+                                delegate,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero
+                            ]
                         )
+                    )
 
                     const endBondedAmount = (
                         await bondingManager.getDelegator(delegator1.address)
@@ -2422,10 +2590,118 @@ describe("BondingManager", () => {
                         "wrong change in bonded amount"
                     )
                 })
+
+                describe("before delegate has called reward", () => {
+                    const bondForFromL2Migrator = (owner, to) =>
+                        fixture.l2Migrator.execute(
+                            bondingManager.address,
+                            functionEncodedABI(
+                                "bondForWithHint(uint256,address,address,address,address,address,address)",
+                                [
+                                    "uint256",
+                                    "address",
+                                    "address",
+                                    "address",
+                                    "address",
+                                    "address",
+                                    "address"
+                                ],
+                                [
+                                    1000,
+                                    owner,
+                                    to,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                ]
+                            )
+                        )
+
+                    beforeEach(async () => {
+                        await fixture.roundsManager.setMockUint256(
+                            functionSig("currentRound()"),
+                            currentRound + 1
+                        )
+                    })
+
+                    it("should fail to make a bond for a delegator bonded to an active transcoder", async () => {
+                        await expect(
+                            bondForFromL2Migrator(
+                                delegator1.address,
+                                transcoder0.address
+                            )
+                        ).to.be.revertedWith("ILLEGAL_CLAIM_EARNINGS")
+                    })
+
+                    it("should make a bond if the delegator has already claimed earnings", async () => {
+                        await bondingManager
+                            .connect(delegator1)
+                            .claimEarnings(currentRound + 1)
+
+                        const startBondedAmount = (
+                            await bondingManager.getDelegator(
+                                delegator1.address
+                            )
+                        ).bondedAmount
+
+                        await bondForFromL2Migrator(
+                            delegator1.address,
+                            transcoder0.address
+                        )
+
+                        const endBondedAmount = (
+                            await bondingManager.getDelegator(
+                                delegator1.address
+                            )
+                        ).bondedAmount
+                        expect(endBondedAmount.sub(startBondedAmount)).to.equal(
+                            1000
+                        )
+                    })
+
+                    it("should set delegate for an unbonded delegator", async () => {
+                        await bondForFromL2Migrator(
+                            delegator3.address,
+                            transcoder0.address
+                        )
+
+                        const del = await bondingManager.getDelegator(
+                            delegator3.address
+                        )
+                        expect(del.delegateAddress).to.equal(
+                            transcoder0.address
+                        )
+                        expect(del.bondedAmount).to.equal(1000)
+                    })
+                })
             })
 
             describe("caller is third party", () => {
-                it("should set delegate to transcoder for an unbonded delegator", async () => {
+                it("should fail to set delegate for an unbonded delegator if bonder is not authorized", async () => {
+                    const tx = bondingManager
+                        .connect(thirdParty)
+                        .bondForWithHint(
+                            1000,
+                            delegator3.address,
+                            transcoder0.address,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero
+                        )
+
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
+                it("should set delegate to transcoder for an unbonded delegator if bonder is authorized", async () => {
+                    await bondingManager
+                        .connect(delegator3)
+                        .setThirdPartyBonderAuthorization(
+                            thirdParty.address,
+                            true
+                        )
+
                     const initialDelegate = (
                         await bondingManager.getDelegator(delegator3.address)
                     ).delegateAddress
@@ -2462,6 +2738,13 @@ describe("BondingManager", () => {
                 })
 
                 it("should fail to set delegate to self for an unbonded delegator", async () => {
+                    await bondingManager
+                        .connect(delegator3)
+                        .setThirdPartyBonderAuthorization(
+                            thirdParty.address,
+                            true
+                        )
+
                     const initialDelegate = (
                         await bondingManager.getDelegator(delegator3.address)
                     ).delegateAddress
@@ -2494,6 +2777,13 @@ describe("BondingManager", () => {
                         "wrong delegateAddress"
                     )
 
+                    await bondingManager
+                        .connect(delegator1)
+                        .setThirdPartyBonderAuthorization(
+                            thirdParty.address,
+                            true
+                        )
+
                     const tx = bondingManager
                         .connect(thirdParty)
                         .bondForWithHint(
@@ -2524,6 +2814,27 @@ describe("BondingManager", () => {
                             ethers.constants.AddressZero
                         )
 
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
+                it("should fail to make a bond for the zero address if caller is a DelegatorPool", async () => {
+                    await fixture.l2Migrator.setDelegatorPool(
+                        transcoder0.address,
+                        delegator1.address
+                    )
+
+                    const tx = bondingManager
+                        .connect(delegator1)
+                        .bondForWithHint(
+                            1000,
+                            ethers.constants.AddressZero,
+                            transcoder0.address,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero,
+                            ethers.constants.AddressZero
+                        )
+
                     await expect(tx).to.be.revertedWith("INVALID_DELEGATOR")
                 })
 
@@ -2533,6 +2844,13 @@ describe("BondingManager", () => {
                             functionSig("currentRound()"),
                             currentRound + 1
                         )
+
+                        await bondingManager
+                            .connect(delegator1)
+                            .setThirdPartyBonderAuthorization(
+                                thirdParty.address,
+                                true
+                            )
 
                         const tx = bondingManager
                             .connect(thirdParty)
@@ -2551,7 +2869,14 @@ describe("BondingManager", () => {
                         )
                     })
 
-                    it("should allow bond if delegator has already claimed earnings", async () => {
+                    it("should allow bond if bonder is authorized and delegator has already claimed earnings", async () => {
+                        await bondingManager
+                            .connect(delegator1)
+                            .setThirdPartyBonderAuthorization(
+                                thirdParty.address,
+                                true
+                            )
+
                         await fixture.roundsManager.setMockUint256(
                             functionSig("currentRound()"),
                             currentRound + 1
@@ -2590,6 +2915,77 @@ describe("BondingManager", () => {
                     })
                 })
 
+                describe("delegate is not an active transcoder", () => {
+                    let inactiveDelegate
+
+                    beforeEach(async () => {
+                        inactiveDelegate = signers[7]
+                        await bondingManager
+                            .connect(delegator3)
+                            .bond(1000, inactiveDelegate.address)
+
+                        expect(
+                            await bondingManager.isActiveTranscoder(
+                                inactiveDelegate.address
+                            )
+                        ).to.be.false
+                    })
+
+                    it("should fail to make a bond if bonder is not authorized", async () => {
+                        const tx = bondingManager
+                            .connect(thirdParty)
+                            .bondForWithHint(
+                                1000,
+                                delegator3.address,
+                                inactiveDelegate.address,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero
+                            )
+
+                        await expect(tx).to.be.revertedWith(
+                            "UNAUTHORIZED_BONDER"
+                        )
+                    })
+
+                    it("should allow bond if bonder is authorized even though the delegate has not called reward", async () => {
+                        await bondingManager
+                            .connect(delegator3)
+                            .setThirdPartyBonderAuthorization(
+                                thirdParty.address,
+                                true
+                            )
+
+                        const startBondedAmount = (
+                            await bondingManager.getDelegator(
+                                delegator3.address
+                            )
+                        ).bondedAmount
+
+                        await bondingManager
+                            .connect(thirdParty)
+                            .bondForWithHint(
+                                1000,
+                                delegator3.address,
+                                inactiveDelegate.address,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero,
+                                ethers.constants.AddressZero
+                            )
+
+                        const endBondedAmount = (
+                            await bondingManager.getDelegator(
+                                delegator3.address
+                            )
+                        ).bondedAmount
+                        expect(endBondedAmount.sub(startBondedAmount)).to.equal(
+                            1000
+                        )
+                    })
+                })
+
                 it("should increase delegated amount for a delegator without changing delegate", async () => {
                     const delegate = (
                         await bondingManager.getDelegator(delegator2.address)
@@ -2598,6 +2994,13 @@ describe("BondingManager", () => {
                     const startBondedAmount = (
                         await bondingManager.getDelegator(delegator2.address)
                     ).bondedAmount
+
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            thirdParty.address,
+                            true
+                        )
 
                     await bondingManager
                         .connect(thirdParty)
@@ -2666,6 +3069,13 @@ describe("BondingManager", () => {
 
                         expect(initialDelegate).to.equal(transcoder0.address)
 
+                        await bondingManager
+                            .connect(delegator1)
+                            .setThirdPartyBonderAuthorization(
+                                delegator2.address,
+                                true
+                            )
+
                         const tx = bondingManager
                             .connect(delegator2)
                             .bondForWithHint(
@@ -2684,6 +3094,13 @@ describe("BondingManager", () => {
                     })
 
                     it("should fail to change self delegation for a transcoder", async () => {
+                        await bondingManager
+                            .connect(transcoder0)
+                            .setThirdPartyBonderAuthorization(
+                                transcoder1.address,
+                                true
+                            )
+
                         const tx = bondingManager
                             .connect(transcoder1)
                             .bondForWithHint(
@@ -2701,7 +3118,7 @@ describe("BondingManager", () => {
                     })
 
                     describe("before delegate has called reward", () => {
-                        it("should fail to make a bond", async () => {
+                        it("should fail to make a bond if bonder is not authorized", async () => {
                             await fixture.roundsManager.setMockUint256(
                                 functionSig("currentRound()"),
                                 currentRound + 1
@@ -2720,11 +3137,45 @@ describe("BondingManager", () => {
                                 )
 
                             await expect(tx).to.be.revertedWith(
-                                "ILLEGAL_CLAIM_EARNINGS"
+                                "UNAUTHORIZED_BONDER"
                             )
                         })
 
-                        it("should allow bond if delegator has already claimed earnings", async () => {
+                        it("should fail to make a bond if bonder is not authorized even if delegator has already claimed earnings", async () => {
+                            await fixture.roundsManager.setMockUint256(
+                                functionSig("currentRound()"),
+                                currentRound + 1
+                            )
+
+                            await bondingManager
+                                .connect(delegator1)
+                                .claimEarnings(currentRound + 1)
+
+                            const tx = bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            await expect(tx).to.be.revertedWith(
+                                "UNAUTHORIZED_BONDER"
+                            )
+                        })
+
+                        it("should allow bond if bonder is authorized and delegator has already claimed earnings", async () => {
+                            await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
                             await fixture.roundsManager.setMockUint256(
                                 functionSig("currentRound()"),
                                 currentRound + 1
@@ -2761,6 +3212,214 @@ describe("BondingManager", () => {
                                 endBondedAmount.sub(startBondedAmount)
                             ).to.equal(1000)
                         })
+
+                        it("should fail to make a bond if bonder is authorized via setThirdPartyBonderAuthorization but delegate has not called reward", async () => {
+                            await fixture.roundsManager.setMockUint256(
+                                functionSig("currentRound()"),
+                                currentRound + 1
+                            )
+
+                            await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            const tx = bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            await expect(tx).to.be.revertedWith(
+                                "ILLEGAL_CLAIM_EARNINGS"
+                            )
+                        })
+
+                        it("should not emit ThirdPartyBonderAuthorization when authorizing an already-authorized bonder", async () => {
+                            await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            const tx = bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            await expect(tx).to.not.emit(
+                                bondingManager,
+                                "ThirdPartyBonderAuthorization"
+                            )
+                        })
+
+                        it("should not emit ThirdPartyBonderAuthorization when revoking a non-authorized bonder", async () => {
+                            const tx = bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    false
+                                )
+
+                            await expect(tx).to.not.emit(
+                                bondingManager,
+                                "ThirdPartyBonderAuthorization"
+                            )
+                        })
+                    })
+
+                    describe("after delegate has called reward", () => {
+                        beforeEach(async () => {
+                            await fixture.roundsManager.setMockUint256(
+                                functionSig("currentRound()"),
+                                currentRound + 1
+                            )
+                            await bondingManager.connect(transcoder0).reward()
+                        })
+
+                        it("should fail to make a bond", async () => {
+                            const tx = bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            await expect(tx).to.be.revertedWith(
+                                "UNAUTHORIZED_BONDER"
+                            )
+                        })
+
+                        it("should fail to make a bond if bonder is only authorized by a different delegator", async () => {
+                            await bondingManager
+                                .connect(delegator2)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            const tx = bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            await expect(tx).to.be.revertedWith(
+                                "UNAUTHORIZED_BONDER"
+                            )
+                        })
+
+                        it("should bond if bonder is authorized via setThirdPartyBonderAuthorization", async () => {
+                            const tx = await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            await expect(tx)
+                                .to.emit(
+                                    bondingManager,
+                                    "ThirdPartyBonderAuthorization"
+                                )
+                                .withArgs(
+                                    delegator1.address,
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            const startBondedAmount = (
+                                await bondingManager.getDelegator(
+                                    delegator1.address
+                                )
+                            ).bondedAmount
+
+                            await bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            const endBondedAmount = (
+                                await bondingManager.getDelegator(
+                                    delegator1.address
+                                )
+                            ).bondedAmount
+                            expect(
+                                endBondedAmount.sub(startBondedAmount)
+                            ).to.equal(1000)
+                        })
+
+                        it("should revert if bonder authorization is revoked", async () => {
+                            await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    true
+                                )
+
+                            const txRevoke = await bondingManager
+                                .connect(delegator1)
+                                .setThirdPartyBonderAuthorization(
+                                    thirdParty.address,
+                                    false
+                                )
+
+                            await expect(txRevoke)
+                                .to.emit(
+                                    bondingManager,
+                                    "ThirdPartyBonderAuthorization"
+                                )
+                                .withArgs(
+                                    delegator1.address,
+                                    thirdParty.address,
+                                    false
+                                )
+
+                            const tx = bondingManager
+                                .connect(thirdParty)
+                                .bondForWithHint(
+                                    1000,
+                                    delegator1.address,
+                                    transcoder0.address,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero,
+                                    ethers.constants.AddressZero
+                                )
+
+                            await expect(tx).to.be.revertedWith(
+                                "UNAUTHORIZED_BONDER"
+                            )
+                        })
                     })
                 })
 
@@ -2770,6 +3429,13 @@ describe("BondingManager", () => {
 
                     const delegatorDataBefore =
                         await bondingManager.getDelegator(delegator2.address)
+
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            thirdParty.address,
+                            true
+                        )
 
                     await bondingManager
                         .connect(thirdParty)
@@ -2816,6 +3482,10 @@ describe("BondingManager", () => {
                 ).delegatedAmount
 
                 await bondingManager
+                    .connect(delegator2)
+                    .setThirdPartyBonderAuthorization(delegator1.address, true)
+
+                await bondingManager
                     .connect(delegator1)
                     .bondForWithHint(
                         1000,
@@ -2853,6 +3523,198 @@ describe("BondingManager", () => {
             })
         })
 
+        describe("caller is the owner", () => {
+            // Self-griefing is expected, so the owner is exempt from the claim earnings restrictions
+            it("should bond before the delegate has called reward", async () => {
+                await fixture.roundsManager.setMockUint256(
+                    functionSig("currentRound()"),
+                    currentRound + 1
+                )
+
+                const startBondedAmount = (
+                    await bondingManager.getDelegator(delegator1.address)
+                ).bondedAmount
+
+                await bondingManager
+                    .connect(delegator1)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                const del = await bondingManager.getDelegator(
+                    delegator1.address
+                )
+                expect(del.bondedAmount.sub(startBondedAmount)).to.equal(1000)
+                expect(del.lastClaimRound).to.equal(currentRound + 1)
+            })
+
+            it("should bond even if the owner did not authorize themselves", async () => {
+                expect(
+                    await bondingManager.isThirdPartyBonderAuthorized(
+                        delegator1.address,
+                        delegator1.address
+                    )
+                ).to.equal(false)
+
+                const startBondedAmount = (
+                    await bondingManager.getDelegator(delegator1.address)
+                ).bondedAmount
+
+                await bondingManager
+                    .connect(delegator1)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                const endBondedAmount = (
+                    await bondingManager.getDelegator(delegator1.address)
+                ).bondedAmount
+                expect(endBondedAmount.sub(startBondedAmount)).to.equal(1000)
+            })
+        })
+
+        describe("caller is a DelegatorPool", () => {
+            // The caller is a DelegatorPool if the L2Migrator registers it as the pool of its own delegate
+            beforeEach(async () => {
+                await fixture.l2Migrator.setDelegatorPool(
+                    transcoder1.address,
+                    delegator2.address
+                )
+            })
+
+            it("should bond for a delegator without its authorization", async () => {
+                const startBondedAmount = (
+                    await bondingManager.getDelegator(delegator1.address)
+                ).bondedAmount
+
+                expect(
+                    await bondingManager.isThirdPartyBonderAuthorized(
+                        delegator1.address,
+                        delegator2.address
+                    )
+                ).to.equal(false)
+
+                await bondingManager
+                    .connect(delegator2)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                const endBondedAmount = (
+                    await bondingManager.getDelegator(delegator1.address)
+                ).bondedAmount
+                expect(endBondedAmount.sub(startBondedAmount)).to.equal(1000)
+            })
+
+            it("should fail to make a bond before the delegate has called reward", async () => {
+                await fixture.roundsManager.setMockUint256(
+                    functionSig("currentRound()"),
+                    currentRound + 1
+                )
+
+                const tx = bondingManager
+                    .connect(delegator2)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                await expect(tx).to.be.revertedWith("ILLEGAL_CLAIM_EARNINGS")
+            })
+
+            it("should fail if the L2Migrator registers a different DelegatorPool for the caller's delegate", async () => {
+                await fixture.l2Migrator.setDelegatorPool(
+                    transcoder1.address,
+                    delegator3.address
+                )
+
+                const tx = bondingManager
+                    .connect(delegator2)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+            })
+
+            it("should fail if no L2Migrator is registered", async () => {
+                await fixture.controller.setContractInfo(
+                    contractId("L2Migrator"),
+                    ethers.constants.AddressZero,
+                    ethers.utils.randomBytes(20)
+                )
+
+                const tx = bondingManager
+                    .connect(delegator2)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+            })
+
+            it("should not treat an unbonded caller as a DelegatorPool even if it is registered as the pool of the zero address", async () => {
+                await fixture.l2Migrator.setDelegatorPool(
+                    ethers.constants.AddressZero,
+                    thirdParty.address
+                )
+
+                expect(
+                    (await bondingManager.getDelegator(thirdParty.address))
+                        .delegateAddress
+                ).to.equal(ethers.constants.AddressZero)
+
+                const tx = bondingManager
+                    .connect(thirdParty)
+                    .bondForWithHint(
+                        1000,
+                        delegator1.address,
+                        transcoder0.address,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero,
+                        ethers.constants.AddressZero
+                    )
+
+                await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+            })
+        })
+
         it("should checkpoint the delegator and transcoder states", async () => {
             const {bondedAmount: startBondedAmount} =
                 await bondingManager.getDelegator(delegator1.address)
@@ -2860,6 +3722,10 @@ describe("BondingManager", () => {
                 bondedAmount: selfBondedAmount,
                 delegatedAmount: startDelegatedAmount
             } = await bondingManager.getDelegator(transcoder0.address)
+
+            await bondingManager
+                .connect(delegator1)
+                .setThirdPartyBonderAuthorization(thirdParty.address, true)
 
             const tx = await bondingManager
                 .connect(thirdParty)
@@ -4494,6 +5360,10 @@ describe("BondingManager", () => {
             })
 
             it("should emit Unbond, TransferBond and Rebond events", async () => {
+                await bondingManager
+                    .connect(delegator2)
+                    .setThirdPartyBonderAuthorization(delegator1.address, true)
+
                 const expectEvents = async (
                     expOldUnbondingLockId,
                     expNewUnbondingLockId
@@ -4560,10 +5430,38 @@ describe("BondingManager", () => {
                             ZERO_ADDRESS
                         )
 
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
+                it("should fail if receiver is the zero address and caller is the L2Migrator", async () => {
+                    await fixture.controller.setContractInfo(
+                        contractId("L2Migrator"),
+                        delegator1.address,
+                        ethers.utils.randomBytes(20)
+                    )
+
+                    const tx = bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            ZERO_ADDRESS,
+                            1,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
                     await expect(tx).to.be.revertedWith("INVALID_DELEGATOR")
                 })
 
                 it("should fail if caller is delegated to receiver", async () => {
+                    await bondingManager
+                        .connect(delegator4)
+                        .setThirdPartyBonderAuthorization(
+                            delegator3.address,
+                            true
+                        )
+
                     const tx = bondingManager
                         .connect(delegator3)
                         .transferBond(
@@ -4578,7 +5476,29 @@ describe("BondingManager", () => {
                     await expect(tx).to.be.revertedWith("INVALID_DELEGATOR")
                 })
 
-                it("should transfer the bond to receiver", async () => {
+                it("should fail to transfer the bond to receiver if sender is not authorized by receiver", async () => {
+                    const tx = bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator2.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
+                it("should transfer the bond to receiver if sender is authorized by receiver", async () => {
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
+
                     const d1BondedAmountStart = (
                         await bondingManager.getDelegator(delegator1.address)
                     ).bondedAmount
@@ -4648,6 +5568,13 @@ describe("BondingManager", () => {
                 })
 
                 it("should set non-null delegate address for receiver when the caller becomes fully unbonded", async () => {
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
+
                     const delegate = (
                         await bondingManager.getDelegator(delegator1.address)
                     ).delegateAddress
@@ -4685,6 +5612,163 @@ describe("BondingManager", () => {
                 })
             })
 
+            describe("caller is a DelegatorPool", () => {
+                let l2Migrator
+
+                const transferBondFromPool = () =>
+                    bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator2.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                beforeEach(() => {
+                    l2Migrator = fixture.l2Migrator
+                })
+
+                it("should transfer the bond to a receiver without its authorization", async () => {
+                    await l2Migrator.setDelegatorPool(
+                        transcoder0.address,
+                        delegator1.address
+                    )
+
+                    await transferBondFromPool()
+
+                    const d2 = await bondingManager.getDelegator(
+                        delegator2.address
+                    )
+                    expect(d2.bondedAmount).to.equal(1800)
+                    expect(d2.delegateAddress).to.equal(transcoder0.address)
+                })
+
+                it("should fail if the L2Migrator registers a different DelegatorPool for the caller's delegate", async () => {
+                    await l2Migrator.setDelegatorPool(
+                        transcoder0.address,
+                        delegator4.address
+                    )
+
+                    await expect(transferBondFromPool()).to.be.revertedWith(
+                        "UNAUTHORIZED_BONDER"
+                    )
+                })
+
+                it("should fail if no L2Migrator is registered", async () => {
+                    await fixture.controller.setContractInfo(
+                        contractId("L2Migrator"),
+                        ZERO_ADDRESS,
+                        ethers.utils.randomBytes(20)
+                    )
+
+                    await expect(transferBondFromPool()).to.be.revertedWith(
+                        "UNAUTHORIZED_BONDER"
+                    )
+                })
+
+                it("should fail if the receiver's transcoder has not called reward", async () => {
+                    await l2Migrator.setDelegatorPool(
+                        transcoder0.address,
+                        delegator1.address
+                    )
+
+                    await bondingManager
+                        .connect(delegator2)
+                        .bond(2000, transcoder0.address)
+                    await fixture.roundsManager.setMockUint256(
+                        functionSig("currentRound()"),
+                        currentRound + 3
+                    )
+
+                    await expect(transferBondFromPool()).to.be.revertedWith(
+                        "ILLEGAL_CLAIM_EARNINGS"
+                    )
+                })
+            })
+
+            describe("caller is the L2Migrator", () => {
+                // Register the L2Migrator as an EOA so that it can call transferBond() directly
+                beforeEach(async () => {
+                    await fixture.controller.setContractInfo(
+                        contractId("L2Migrator"),
+                        delegator1.address,
+                        ethers.utils.randomBytes(20)
+                    )
+                })
+
+                const transferBondFromL2Migrator = () =>
+                    bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator2.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                it("should transfer the bond to a receiver without its authorization", async () => {
+                    expect(
+                        await bondingManager.isThirdPartyBonderAuthorized(
+                            delegator2.address,
+                            delegator1.address
+                        )
+                    ).to.equal(false)
+
+                    await transferBondFromL2Migrator()
+
+                    const d2 = await bondingManager.getDelegator(
+                        delegator2.address
+                    )
+                    expect(d2.bondedAmount).to.equal(1800)
+                    expect(d2.delegateAddress).to.equal(transcoder0.address)
+                })
+
+                it("should fail if the receiver's transcoder has not called reward", async () => {
+                    await bondingManager
+                        .connect(delegator2)
+                        .bond(2000, transcoder0.address)
+                    await fixture.roundsManager.setMockUint256(
+                        functionSig("currentRound()"),
+                        currentRound + 3
+                    )
+
+                    await expect(
+                        transferBondFromL2Migrator()
+                    ).to.be.revertedWith("ILLEGAL_CLAIM_EARNINGS")
+                })
+
+                it("should transfer the bond if the receiver has already claimed earnings", async () => {
+                    await bondingManager
+                        .connect(delegator2)
+                        .bond(2000, transcoder0.address)
+                    await fixture.roundsManager.setMockUint256(
+                        functionSig("currentRound()"),
+                        currentRound + 3
+                    )
+                    await bondingManager
+                        .connect(delegator2)
+                        .claimEarnings(currentRound + 3)
+
+                    const startBondedAmount = (
+                        await bondingManager.getDelegator(delegator2.address)
+                    ).bondedAmount
+
+                    await transferBondFromL2Migrator()
+
+                    const endBondedAmount = (
+                        await bondingManager.getDelegator(delegator2.address)
+                    ).bondedAmount
+                    expect(endBondedAmount.sub(startBondedAmount)).to.equal(
+                        1800
+                    )
+                })
+            })
+
             describe("receiver is bonded to the same transcoder", () => {
                 beforeEach(async () => {
                     await bondingManager
@@ -4716,6 +5800,13 @@ describe("BondingManager", () => {
                         (await bondingManager.getDelegator(delegator2.address))
                             .lastClaimRound
                     ).to.not.equal(currentRound + 3)
+
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
 
                     await bondingManager
                         .connect(delegator1)
@@ -4771,6 +5862,21 @@ describe("BondingManager", () => {
                     expect(d2LastClaimRound).to.equal(currentRound + 3)
                 })
 
+                it("should fail to transfer if sender is not authorized by receiver", async () => {
+                    const tx = bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator2.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
                 describe("before receiver's transcoder has called reward", () => {
                     beforeEach(async () => {
                         await fixture.roundsManager.setMockUint256(
@@ -4779,7 +5885,31 @@ describe("BondingManager", () => {
                         )
                     })
 
-                    it("should disallow transfer", async () => {
+                    it("should disallow transfer if sender is not authorized by receiver", async () => {
+                        const tx = bondingManager
+                            .connect(delegator1)
+                            .transferBond(
+                                delegator2.address,
+                                1800,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS
+                            )
+
+                        await expect(tx).to.be.revertedWith(
+                            "UNAUTHORIZED_BONDER"
+                        )
+                    })
+
+                    it("should fail to transfer even if sender is authorized by receiver", async () => {
+                        await bondingManager
+                            .connect(delegator2)
+                            .setThirdPartyBonderAuthorization(
+                                delegator1.address,
+                                true
+                            )
+
                         const tx = bondingManager
                             .connect(delegator1)
                             .transferBond(
@@ -4796,7 +5926,35 @@ describe("BondingManager", () => {
                         )
                     })
 
-                    it("should allow transfer if receiver has already claimed earnings", async () => {
+                    it("should disallow transfer if sender is not authorized even if receiver has already claimed earnings", async () => {
+                        await bondingManager
+                            .connect(delegator2)
+                            .claimEarnings(currentRound + 4)
+
+                        const tx = bondingManager
+                            .connect(delegator1)
+                            .transferBond(
+                                delegator2.address,
+                                1800,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS,
+                                ZERO_ADDRESS
+                            )
+
+                        await expect(tx).to.be.revertedWith(
+                            "UNAUTHORIZED_BONDER"
+                        )
+                    })
+
+                    it("should allow transfer if sender is authorized and receiver has already claimed earnings", async () => {
+                        await bondingManager
+                            .connect(delegator2)
+                            .setThirdPartyBonderAuthorization(
+                                delegator1.address,
+                                true
+                            )
+
                         await bondingManager
                             .connect(delegator2)
                             .claimEarnings(currentRound + 4)
@@ -4830,6 +5988,62 @@ describe("BondingManager", () => {
                 })
             })
 
+            describe("receiver is bonded to an inactive transcoder", () => {
+                beforeEach(async () => {
+                    expect(
+                        await bondingManager.isActiveTranscoder(
+                            delegator4.address
+                        )
+                    ).to.be.false
+                })
+
+                it("should fail to transfer if sender is not authorized by receiver", async () => {
+                    const tx = bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator3.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                    await expect(tx).to.be.revertedWith("UNAUTHORIZED_BONDER")
+                })
+
+                it("should allow transfer if sender is authorized even though the receiver's transcoder has not called reward", async () => {
+                    await bondingManager
+                        .connect(delegator3)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
+
+                    const startBondedAmount = (
+                        await bondingManager.getDelegator(delegator3.address)
+                    ).bondedAmount
+
+                    await bondingManager
+                        .connect(delegator1)
+                        .transferBond(
+                            delegator3.address,
+                            1800,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS,
+                            ZERO_ADDRESS
+                        )
+
+                    const endBondedAmount = (
+                        await bondingManager.getDelegator(delegator3.address)
+                    ).bondedAmount
+                    expect(endBondedAmount.sub(startBondedAmount)).to.equal(
+                        1800
+                    )
+                })
+            })
+
             describe("receiver is bonded to a different transcoder", () => {
                 beforeEach(async () => {
                     await bondingManager
@@ -4859,6 +6073,13 @@ describe("BondingManager", () => {
 
                     expect(d1BondedAmountStart).to.equal(2000)
                     expect(d2BondedAmountStart).to.equal(2000)
+
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
 
                     await bondingManager
                         .connect(delegator1)
@@ -4927,6 +6148,13 @@ describe("BondingManager", () => {
                     // make sure trancoder has a non-null `lastRewardRound`
                     await bondingManager.connect(transcoder0).reward()
 
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
+
                     const tx = await bondingManager
                         .connect(delegator1)
                         .transferBond(
@@ -4984,6 +6212,13 @@ describe("BondingManager", () => {
                     // make sure trancoder has a non-null `lastRewardRound`
                     await bondingManager.connect(transcoder0).reward()
 
+                    await bondingManager
+                        .connect(transcoder0)
+                        .setThirdPartyBonderAuthorization(
+                            transcoder1.address,
+                            true
+                        )
+
                     const tx = await bondingManager
                         .connect(transcoder1)
                         .transferBond(
@@ -5031,6 +6266,13 @@ describe("BondingManager", () => {
                     })
 
                     it("should disallow transfer", async () => {
+                        await bondingManager
+                            .connect(delegator2)
+                            .setThirdPartyBonderAuthorization(
+                                delegator1.address,
+                                true
+                            )
+
                         const tx = bondingManager
                             .connect(delegator1)
                             .transferBond(
@@ -5047,7 +6289,14 @@ describe("BondingManager", () => {
                         )
                     })
 
-                    it("should allow transfer if receiver has already claimed earnings", async () => {
+                    it("should allow transfer if sender is authorized and receiver has already claimed earnings", async () => {
+                        await bondingManager
+                            .connect(delegator2)
+                            .setThirdPartyBonderAuthorization(
+                                delegator1.address,
+                                true
+                            )
+
                         await bondingManager
                             .connect(delegator2)
                             .claimEarnings(currentRound + 4)
@@ -5093,6 +6342,13 @@ describe("BondingManager", () => {
                 })
 
                 it("should not set delegate of sender as delegate of receiver", async () => {
+                    await bondingManager
+                        .connect(delegator2)
+                        .setThirdPartyBonderAuthorization(
+                            delegator1.address,
+                            true
+                        )
+
                     const d1 = await bondingManager.getDelegator(
                         delegator1.address
                     )
