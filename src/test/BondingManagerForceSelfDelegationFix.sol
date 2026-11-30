@@ -7,7 +7,7 @@ import "contracts/rounds/RoundsManager.sol";
 import "contracts/token/LivepeerToken.sol";
 import "contracts/snapshots/MerkleSnapshot.sol";
 import "./interfaces/ICheatCodes.sol";
-import "./interfaces/IL2Migrator.sol";
+import "contracts/IL2Migrator.sol";
 
 // forge test --match-contract BondingManagerForceSelfDelegationFix --fork-url https://arbitrum-mainnet.infura.io/v3/<INFURA_KEY> -vvv --fork-block-number 104182839
 contract BondingManagerForceSelfDelegationFix is GovernorBaseTest {

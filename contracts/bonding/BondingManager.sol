@@ -13,6 +13,7 @@ import "../token/IMinter.sol";
 import "../rounds/IRoundsManager.sol";
 import "../snapshots/IMerkleSnapshot.sol";
 import "./IBondingVotes.sol";
+import "../IL2Migrator.sol";
 
 import "@openzeppelin/contracts/utils/math/SafeMath.sol";
 
@@ -105,6 +106,9 @@ contract BondingManager is ManagerProxyTarget, IBondingManager {
     // Allow reward() calls from one pre-defined address per transcoder.
     // @dev Since the setter is callable by any address, a mapping key does not guarantee to be a registered or active transcoder.
     mapping(address => address) public transcoderToRewardCaller;
+
+    // Tracks which addresses a delegator has authorized to perform third-party bonding actions on their behalf.
+    mapping(address => mapping(address => bool)) private authorizedThirdPartyBonders;
 
     // Check if sender is TicketBroker
     modifier onlyTicketBroker() {
@@ -549,6 +553,32 @@ contract BondingManager is ManagerProxyTarget, IBondingManager {
     }
 
     /**
+     * @notice Authorize or deauthorize an address to perform third-party bonding actions (bondForWithHint, transferBond) on
+     * behalf of the delegator.
+     * @dev Because these actions also claim the delegator's earnings, an authorized bonder can cause the delegator to miss fees
+     * added later in that round. An authorized bonder can also set the delegator's delegate while the delegator is unbonded.
+     * The authorization has no time limit and stays in place until revoked. Only authorize addresses you trust to act in
+     * your interest.
+     * @param _bonder Address to authorize or deauthorize for third-party bonding
+     * @param _authorized `true` to authorize `_bonder`, `false` to revoke a previously granted authorization
+     */
+    function setThirdPartyBonderAuthorization(address _bonder, bool _authorized) external whenSystemNotPaused {
+        if (authorizedThirdPartyBonders[msg.sender][_bonder] != _authorized) {
+            authorizedThirdPartyBonders[msg.sender][_bonder] = _authorized;
+            emit ThirdPartyBonderAuthorization(msg.sender, _bonder, _authorized);
+        }
+    }
+
+    /**
+     * @notice Returns whether `_bonder` is authorized to perform third-party bonding actions on behalf of `_delegator`.
+     * @param _delegator The delegator whose authorization is being queried
+     * @param _bonder The third-party bonder being checked
+     */
+    function isThirdPartyBonderAuthorized(address _delegator, address _bonder) external view returns (bool) {
+        return authorizedThirdPartyBonders[_delegator][_bonder];
+    }
+
+    /**
      * @notice Delegates stake "on behalf of" another address towards a specific address
      * and updates the transcoder pool using optional list hints if needed
      * @dev If the caller is decreasing the stake of its old delegate in the transcoder pool, the caller can provide an optional hint
@@ -557,6 +587,10 @@ contract BondingManager is ManagerProxyTarget, IBondingManager {
      * insertion position of the delegate via the `_currDelegateNewPosPrev` and `_currDelegateNewPosNext` params.
      * In both cases, a linear search will be executed starting at the hint to find the correct position. In the best case, the hint
      * is the correct position so no search is executed. See SortedDoublyLL.sol for details on list hints
+     *
+     * If `msg.sender` is not `_owner`, two restrictions apply:
+     * 1) `msg.sender` must be authorized by the `_owner` via `setThirdPartyBonderAuthorization()` (unless it is the L2Migrator or a DelegatorPool instance);
+     * 2) the `_owner` is unbonded or bonded to an inactive transcoder, or the `_owner` has claimed earnings, or their transcoder has called `reward()` in the current round.
      * @param _amount The amount of tokens to stake.
      * @param _owner The address of the owner of the bond
      * @param _to The address of the transcoder to stake towards
@@ -701,6 +735,10 @@ contract BondingManager is ManagerProxyTarget, IBondingManager {
      *
      * In both cases, a linear search will be executed starting at the hint to find the correct position. In the best case, the hint
      * is the correct position so no search is executed. See SortedDoublyLL.sol for details on list hints
+     *
+     * If `msg.sender` is not `_delegator`, two restrictions apply:
+     * 1) `msg.sender` must be authorized by the `_delegator` via `setThirdPartyBonderAuthorization()` (unless it is the L2Migrator or a DelegatorPool instance);
+     * 2) the `_delegator` is unbonded or bonded to an inactive transcoder, or the `_delegator` has claimed earnings, or their transcoder has called `reward()` in the current round.
      * @param _delegator Receiver of the bond
      * @param _amount Portion of the bond to transfer to receiver
      * @param _oldDelegateNewPosPrev Address of previous transcoder in pool if the delegate remains in the pool
@@ -1777,25 +1815,56 @@ contract BondingManager is ManagerProxyTarget, IBondingManager {
 
     /**
      * @notice Check whether the msg.sender should be able to trigger earnings claiming for an address.
-     * @dev This function currently restricts a third party from being able to trigger earnings claiming before a
-     * delegator's active transcoder calls reward in a round. This is to ensure the delegator controls the timing of
-     * reward claiming so they don't miss on round rewards. This function could be updated in a future LIP to support
-     * more flexible authorization logic.
+     * @dev Prevents earnings claims (`updateDelegatorWithEarnings()`) that would allow unauthorized address
+     * to grief rewards and fees added to the same round afterwards. Self-griefing is expected.
      */
     function _authorizeClaimEarnings(address _owner) internal view {
-        if (msg.sender == _owner || msg.sender == l2Migrator() || delegatorStatus(_owner) == DelegatorStatus.Unbonded) {
+        // The delegator triggering the claim themselves is excluded from the checks.
+        if (msg.sender == _owner) {
             return;
         }
+
+        // Any third party needs the delegator's authorization (except for the migration-related contracts that are authorized).
+        require(
+            msg.sender == l2Migrator() || _isDelegatorPool() || authorizedThirdPartyBonders[_owner][msg.sender],
+            "UNAUTHORIZED_BONDER"
+        );
 
         Delegator storage del = delegators[_owner];
         address delegate = del.delegateAddress;
-        if (!isActiveTranscoder(delegate)) {
-            // Only delegators to active transcoders are subject to this accounting issue.
-            return;
+        uint256 currentRound = roundsManager().currentRound();
+        bool isDelegatorUnbonded = delegatorStatus(_owner) == DelegatorStatus.Unbonded;
+        bool isTranscoderInactive = !isActiveTranscoder(delegate);
+        bool hasDelegatorClaimedEarnings = del.lastClaimRound == currentRound;
+        bool hasTranscoderCalledReward = transcoders[delegate].lastRewardRound == currentRound;
+
+        // Additionally, The earnings claim is only allowed if any from the list is true:
+        // - the delegator is unbonded.
+        // - the delegator is bonded to inactive transcoder.
+        // - the delegator has already claimed earnings (so another claim is a no-op).
+        // - the delegator is bonded to a transcoder that has called reward for the current round.
+        require(
+            isDelegatorUnbonded || isTranscoderInactive || hasDelegatorClaimedEarnings || hasTranscoderCalledReward,
+            "ILLEGAL_CLAIM_EARNINGS"
+        );
+    }
+
+    /**
+     * @dev Return whether `msg.sender` is a DelegatorPool created by the L2Migrator. Relies on the pool's orchestrator
+     * using the same address on L1 and L2, which holds for all existing pools and is enforced by the L1Migrator for new migrations
+     * (see `_l1Addr == _l2Addr` check in the `L2Migrator.l1MigratorAddr()` line 471).
+     */
+    function _isDelegatorPool() internal view returns (bool) {
+        address delegate = delegators[msg.sender].delegateAddress;
+        if (delegate == address(0)) {
+            return false;
         }
 
-        uint256 currentRound = roundsManager().currentRound();
-        Transcoder storage t = transcoders[delegate];
-        require(t.lastRewardRound == currentRound || del.lastClaimRound == currentRound, "ILLEGAL_CLAIM_EARNINGS");
+        address l2migrator = l2Migrator();
+        if (l2migrator == address(0)) {
+            return false;
+        }
+
+        return IL2Migrator(l2migrator).delegatorPools(delegate) == msg.sender;
     }
 }

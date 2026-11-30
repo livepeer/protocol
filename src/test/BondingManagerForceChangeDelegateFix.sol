@@ -6,7 +6,7 @@ import "contracts/Controller.sol";
 import "contracts/bonding/BondingManager.sol";
 import "contracts/snapshots/MerkleSnapshot.sol";
 import "./interfaces/ICheatCodes.sol";
-import "./interfaces/IL2Migrator.sol";
+import "contracts/IL2Migrator.sol";
 
 // forge test --match-contract BondingManagerForceChangeDelegateFix --fork-url https://arbitrum-mainnet.infura.io/v3/<INFURA_KEY> -vvv --fork-block-number 8006620
 contract BondingManagerForceChangeDelegateFix is GovernorBaseTest {

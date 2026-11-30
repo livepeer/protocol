@@ -26,6 +26,7 @@ export default class Fixture {
         const BondingVotesMock = await ethers.getContractFactory(
             "BondingVotesMock"
         )
+        const L2MigratorMock = await ethers.getContractFactory("L2MigratorMock")
 
         this.token = await this.deployAndRegister(GenericMock, "LivepeerToken")
         this.minter = await this.deployAndRegister(MinterMock, "Minter")
@@ -61,6 +62,10 @@ export default class Fixture {
         this.l2LPTDataCache = await this.deployAndRegister(
             GenericMock,
             "L2LPTDataCache"
+        )
+        this.l2Migrator = await this.deployAndRegister(
+            L2MigratorMock,
+            "L2Migrator"
         )
     }
 
